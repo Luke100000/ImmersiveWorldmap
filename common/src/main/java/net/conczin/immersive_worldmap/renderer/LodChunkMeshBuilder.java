@@ -2,6 +2,7 @@ package net.conczin.immersive_worldmap.renderer;
 
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.blaze3d.vertex.*;
+import net.conczin.immersive_worldmap.config.Config;
 import net.conczin.immersive_worldmap.lod.ChunkLodProcessor;
 import net.conczin.immersive_worldmap.lod.LodChunkData;
 import net.conczin.immersive_worldmap.settings.SharedSettings;
@@ -62,14 +63,34 @@ public class LodChunkMeshBuilder {
         LodChunkData center = neighbors.center();
         if (center.empty()) return EMPTY;
 
-        // Scale both heights from world blocks to LOD blocks.
-        int baseline = Math.clamp(Math.floorDiv(SharedSettings.caveViewBaselineY, 1 << lod), 0, Math.max(0, center.getHeight() - 1));
-        int limit = Math.clamp(Math.floorDiv(SharedSettings.caveViewBaselineY + SharedSettings.caveViewWallHeight, 1 << lod),
-                0, Math.max(0, center.getHeight() - 1));
-        neighbors = neighbors.withSlice(SharedSettings.caveView ? new CaveSlice(neighbors, baseline, limit) : null);
+        if (SharedSettings.caveView) {
+            // Scale both heights from world blocks to LOD blocks.
+            int baseline = Math.clamp(Math.floorDiv(SharedSettings.caveViewBaselineY, 1 << lod), 0, Math.max(0, center.getHeight() - 1));
+            int limit = Math.clamp(Math.floorDiv(SharedSettings.caveViewBaselineY + SharedSettings.caveViewWallHeight, 1 << lod),
+                    0, Math.max(0, center.getHeight() - 1));
+            neighbors = neighbors.withSlice(new CaveSlice(neighbors, baseline, limit, Config.getInstance().surfaceOnly));
+        }
+
         CaveSlice slice = neighbors.slice();
 
-        int floor = slice == null ? Math.max(0, getMinSurrounding(neighbors) - FLOOR_BUFFER) : 0;
+        // Shared corner floors keep the pruned underside continuous across chunk borders.
+        boolean surfaceOnly = Config.getInstance().surfaceOnly;
+        int s00 = surfaceAt(neighbors, -1, -1, surfaceOnly);
+        int s10 = surfaceAt(neighbors, 0, -1, surfaceOnly);
+        int s20 = surfaceAt(neighbors, 1, -1, surfaceOnly);
+        int s01 = surfaceAt(neighbors, -1, 0, surfaceOnly);
+        int s11 = surfaceAt(neighbors, 0, 0, surfaceOnly);
+        int s21 = surfaceAt(neighbors, 1, 0, surfaceOnly);
+        int s02 = surfaceAt(neighbors, -1, 1, surfaceOnly);
+        int s12 = surfaceAt(neighbors, 0, 1, surfaceOnly);
+        int s22 = surfaceAt(neighbors, 1, 1, surfaceOnly);
+
+        int c00 = min4(s00, s10, s01, s11);
+        int c10 = min4(s10, s20, s11, s21);
+        int c01 = min4(s01, s11, s02, s12);
+        int c11 = min4(s11, s21, s12, s22);
+
+        int floorBuffer = Math.max(1, FLOOR_BUFFER >> lod);
 
         ByteBufferBuilder buffer = ByteBufferBuilderPool.acquire();
         try {
@@ -86,7 +107,11 @@ public class LodChunkMeshBuilder {
             boolean hasFaces = false;
 
             for (int x = 0; x < 16; x++) {
+                float u = x / 15f;
+                float northFloor = c00 + (c10 - c00) * u;
+                float southFloor = c01 + (c11 - c01) * u;
                 for (int z = 0; z < 16; z++) {
+                    int floor = Math.max(0, (int) (northFloor + (southFloor - northFloor) * (z / 15f)) - floorBuffer);
                     int cut = slice == null ? height - 1 : Math.min(height - 1, slice.centerCut(x, z));
 
                     for (int y = floor; y <= cut; y++) {
@@ -287,18 +312,28 @@ public class LodChunkMeshBuilder {
         }
     }
 
-    // Lowest stored surface of a chunk and its four direct neighbors
-    private static int getMinSurrounding(ChunkNeighborhood neighbors) {
-        int min = getSurface(neighbors.center());
-        min = Math.min(min, getSurface(neighbors.getChunk(0, -1)));
-        min = Math.min(min, getSurface(neighbors.getChunk(0, 1)));
-        min = Math.min(min, getSurface(neighbors.getChunk(-1, 0)));
-        min = Math.min(min, getSurface(neighbors.getChunk(1, 0)));
-        return min;
+    private static int min4(int a, int b, int c, int d) {
+        return Math.min(Math.min(a, b), Math.min(c, d));
     }
 
-    private static int getSurface(LodChunkData chunk) {
-        return chunk == null || chunk.empty() ? 0 : chunk.minSurface();
+    // Cave view has its own surface, as the stored heights lie above the slice.
+    private static int surfaceAt(ChunkNeighborhood neighbors, int chunkX, int chunkZ, boolean surfaceOnly) {
+        CaveSlice slice = neighbors.slice();
+        if (slice == null) {
+            return getSurface(neighbors.getChunk(chunkX, chunkZ), surfaceOnly);
+        }
+        return slice.surface(chunkX, chunkZ);
+    }
+
+    private static int getSurface(LodChunkData chunk, boolean surfaceOnly) {
+        if (chunk == null || chunk.empty()) {
+            return surfaceOnly ? Integer.MAX_VALUE : 0;
+        }
+        int minSurface = chunk.minSurface();
+        if (minSurface < 0) {
+            return surfaceOnly ? -minSurface : 0;
+        }
+        return minSurface;
     }
 
     private static int positionNoise(int x, int y, int z) {
@@ -363,25 +398,54 @@ public class LodChunkMeshBuilder {
         private static final int COLUMNS_PER_CHUNK = 16 * 16;
         private static final int CHUNK_COUNT = 9;
 
+        // Blocks searched below the baseline for the cave floor.
+        private static final int MAX_FLOOR_SEARCH = 32;
+
         // Cut Y per column of the 9 chunks, indexed by chunkIndex(chunkX, chunkZ).
         private final int[] cut = new int[CHUNK_COUNT * COLUMNS_PER_CHUNK];
 
-        private CaveSlice(ChunkNeighborhood neighbors, int baseline, int limit) {
+        // Lowest solid below the baseline per chunk.
+        private final int[] surface = new int[CHUNK_COUNT];
+
+        private CaveSlice(ChunkNeighborhood neighbors, int baseline, int limit, boolean surfaceOnly) {
             for (int chunkX = -1; chunkX <= 1; chunkX++) {
                 for (int chunkZ = -1; chunkZ <= 1; chunkZ++) {
                     LodChunkData chunk = neighbors.getChunk(chunkX, chunkZ);
-                    int base = chunkIndex(chunkX, chunkZ) * COLUMNS_PER_CHUNK;
+                    int index = chunkIndex(chunkX, chunkZ);
+                    int base = index * COLUMNS_PER_CHUNK;
                     if (chunk == null || chunk.empty()) {
                         Arrays.fill(cut, base, base + COLUMNS_PER_CHUNK, Integer.MAX_VALUE);
+                        surface[index] = surfaceOnly ? Integer.MAX_VALUE : 0;
                         continue;
                     }
+                    int min = Integer.MAX_VALUE;
                     for (int x = 0; x < 16; x++) {
                         for (int z = 0; z < 16; z++) {
                             cut[base + x * 16 + z] = computeCut(chunk, x, z, baseline, limit);
+                            if (surfaceOnly) {
+                                min = Math.min(min, solidBelow(chunk, x, z, baseline));
+                            }
                         }
                     }
+                    surface[index] = surfaceOnly ? min : 0;
                 }
             }
+        }
+
+        // Highest solid at or below the baseline. The search is capped, so a deeper gap only prunes less.
+        private static int solidBelow(LodChunkData chunk, int x, int z, int baseline) {
+            int top = Math.min(baseline, chunk.getHeight() - 1);
+            int bottom = Math.max(0, top - MAX_FLOOR_SEARCH);
+            for (int y = top; y > bottom; y--) {
+                if (chunk.getBlock(x, y, z) != 0) {
+                    return y;
+                }
+            }
+            return bottom;
+        }
+
+        private int surface(int chunkX, int chunkZ) {
+            return surface[chunkIndex(chunkX, chunkZ)];
         }
 
         // Follows solids upward from the baseline to keep cave walls visible.

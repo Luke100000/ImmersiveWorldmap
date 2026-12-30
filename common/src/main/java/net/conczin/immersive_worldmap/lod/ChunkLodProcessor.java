@@ -243,23 +243,31 @@ public class ChunkLodProcessor {
         }
     }
 
-    // Lowest surface height in the chunk, 0 when no column has one
+    // Lowest surface height in the chunk, negated when any column is empty, 0 when all columns are empty
     private static int findMinSurface(byte[] data) {
         int height = data.length / 256;
         int min = Integer.MAX_VALUE;
+        boolean hasEmpty = false;
         for (int x = 0; x < 16; x++) {
             for (int z = 0; z < 16; z++) {
-                int top = 0;
-                for (int y = height - 1; y > 0; y--) {
+                int top = -1;
+                for (int y = height - 1; y >= 0; y--) {
                     if (data[x * height * 16 + y * 16 + z] != 0) {
                         top = y;
                         break;
                     }
                 }
-                min = Math.min(min, top);
+                if (top < 0) {
+                    hasEmpty = true;
+                } else {
+                    min = Math.min(min, top);
+                }
             }
         }
-        return min;
+        if (min == Integer.MAX_VALUE) {
+            return 0;
+        }
+        return hasEmpty ? -min : min;
     }
 
     private static void upsertCompressedChunkData(CacheKey key, byte[] data, int minSurface, long chunkHash, LodRequest request, long revision) {

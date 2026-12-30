@@ -11,7 +11,7 @@ import net.conczin.immersive_worldmap.util.PooledBytes;
  * @param dimension  dimension identifier
  * @param lodLevel   LOD level (0 = highest detail)
  * @param data       owned bytes (0 = air, other values represent block colors)
- * @param minSurface lowest height in this chunk that still has sky directly above it, 0 when there is none
+ * @param minSurface lowest surface height in this chunk, negated if any column is empty, 0 when there is none
  */
 public record LodChunkData(
         int chunkX,

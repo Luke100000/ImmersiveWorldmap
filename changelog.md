@@ -1,3 +1,9 @@
+# 0.3.0
+
+* Added keybinds
+* Cleaned up the UI
+* Added `surfaceOnly` config option
+
 # 0.2.0
 
 * Added config

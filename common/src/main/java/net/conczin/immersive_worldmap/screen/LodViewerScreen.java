@@ -1,14 +1,15 @@
 package net.conczin.immersive_worldmap.screen;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import net.conczin.immersive_worldmap.ImmersiveWorldmap;
 import net.conczin.immersive_worldmap.ImmersiveWorldmapClient;
+import net.conczin.immersive_worldmap.config.Config;
 import net.conczin.immersive_worldmap.debug.MapDebug;
 import net.conczin.immersive_worldmap.lod.ChunkLodProcessor;
 import net.conczin.immersive_worldmap.renderer.LodChunkMeshManager;
 import net.conczin.immersive_worldmap.renderer.LodChunkPageManager;
 import net.conczin.immersive_worldmap.renderer.LodChunkVisibilitySelector;
 import net.conczin.immersive_worldmap.renderer.MapMemoryTracker;
-import net.conczin.immersive_worldmap.config.Config;
 import net.conczin.immersive_worldmap.settings.SharedSettings;
 import net.conczin.immersive_worldmap.util.TickLruCache;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -16,7 +17,10 @@ import net.minecraft.client.Minecraft;
 import net.conczin.immersive_worldmap.mixin.GuiGraphicsExtractorAccessor;
 import net.conczin.immersive_worldmap.renderer.LodMapRenderState;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.PlayerFaceExtractor;
+import net.minecraft.client.gui.components.SpriteIconButton;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.input.KeyEvent;
@@ -42,11 +46,17 @@ import java.util.Set;
 
 public class LodViewerScreen extends Screen {
     private static final Identifier PLAYER_FACING_ARROW = ImmersiveWorldmap.locate("textures/gui/player_facing_arrow.png");
+    private static final Identifier KEYBINDS_ICON = ImmersiveWorldmap.locate("keybinds");
+    private static final Identifier CLOSE_ICON = ImmersiveWorldmap.locate("close");
+
+    private static final int ICON_SIZE = 14;
+    private static final int BUTTON_MARGIN = 12;
     private static final int PLAYER_MARKER_SIZE = 16;
     private static final int OVERLAY_PADDING = 4;
     private static final int MAX_CAVE_AIR_BLOCKS = 64;
     private static final float DEFAULT_YAW = 135f;
     private static final float OPENING_DURATION_SECONDS = 0.6f;
+
     private static boolean playerFacingYaw;
 
     private final Minecraft minecraft;
@@ -57,8 +67,9 @@ public class LodViewerScreen extends Screen {
 
     private final Set<Integer> heldKeys = new HashSet<>();
 
-    private List<FormattedCharSequence> controlsLines;
-    private boolean controlsDebug;
+    private Button closeButton;
+    private Button keybindsButton;
+    private List<FormattedCharSequence> debugHintLines;
     private long cacheTextRevision = -1;
     private List<FormattedCharSequence> cacheLines = List.of();
 
@@ -83,9 +94,22 @@ public class LodViewerScreen extends Screen {
     protected void init() {
         super.init();
 
-        controlsLines = null;
+        debugHintLines = null;
         cacheLines = List.of();
         cacheTextRevision = -1;
+
+        // Drawn manually after the terrain pass, so they are only registered for input.
+        Component closeLabel = Component.translatable("screen.immersive_worldmap.close");
+        closeButton = addWidget(SpriteIconButton.builder(closeLabel, button -> onClose(), true)
+                .size(20, 20).sprite(CLOSE_ICON, ICON_SIZE, ICON_SIZE).build());
+        closeButton.setTooltip(Tooltip.create(closeLabel));
+        closeButton.setPosition(width - BUTTON_MARGIN - 20, BUTTON_MARGIN);
+
+        Component keybindsLabel = Component.translatable("screen.immersive_worldmap.keybinds.title");
+        keybindsButton = addWidget(SpriteIconButton.builder(keybindsLabel, button -> minecraft.gui.setScreen(new MapKeybindsScreen(this)), true)
+                .size(20, 20).sprite(KEYBINDS_ICON, ICON_SIZE, ICON_SIZE).build());
+        keybindsButton.setTooltip(Tooltip.create(keybindsLabel));
+        keybindsButton.setPosition(BUTTON_MARGIN, height - BUTTON_MARGIN - 20);
     }
 
     private void loadState() {
@@ -133,18 +157,12 @@ public class LodViewerScreen extends Screen {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        if (super.mouseClicked(event, doubleClick)) {
-            return true;
-        }
-        return camera.mouseClicked(event.x(), event.y(), event.button());
+        return super.mouseClicked(event, doubleClick) || camera.mouseClicked(event.x(), event.y(), event.button());
     }
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
-        if (camera.mouseReleased(event.button())) {
-            return true;
-        }
-        return super.mouseReleased(event);
+        return camera.mouseReleased(event.button()) || super.mouseReleased(event);
     }
 
     @Override
@@ -203,7 +221,8 @@ public class LodViewerScreen extends Screen {
             }
         }
 
-        if (keyCode == InputConstants.KEY_C && Config.getInstance().isCaveViewEnabled()) {
+        InputConstants.Key key = InputConstants.getKey(event);
+        if (MapKeybind.TOGGLE_CAVE_VIEW.matches(key) && Config.getInstance().isCaveViewEnabled()) {
             if (heldKeys.add(keyCode)) {
                 SharedSettings.caveView = !SharedSettings.caveView;
                 clearMeshes();
@@ -211,7 +230,7 @@ public class LodViewerScreen extends Screen {
             return true;
         }
 
-        if (keyCode == InputConstants.KEY_SPACE) {
+        if (MapKeybind.ALIGN_VIEW.matches(key)) {
             if (heldKeys.add(keyCode)) {
                 playerFacingYaw = !playerFacingYaw;
                 if (minecraft.player != null) {
@@ -221,7 +240,7 @@ public class LodViewerScreen extends Screen {
             return true;
         }
 
-        if (camera.keyPressed(keyCode)) {
+        if (camera.keyPressed(key)) {
             return true;
         }
 
@@ -232,7 +251,7 @@ public class LodViewerScreen extends Screen {
     public boolean keyReleased(KeyEvent event) {
         heldKeys.remove(event.key());
 
-        if (camera.keyReleased(event.key())) {
+        if (camera.keyReleased(InputConstants.getKey(event))) {
             return true;
         }
 
@@ -303,8 +322,13 @@ public class LodViewerScreen extends Screen {
 
         renderPlayers(graphics, mv, proj);
 
-        if (!minecraft.gui.hud.isHidden()) {
+        boolean showHud = !minecraft.gui.hud.isHidden();
+        closeButton.visible = closeButton.active = showHud;
+        keybindsButton.visible = keybindsButton.active = showHud;
+        if (showHud) {
             drawDebug(graphics, yawDegrees);
+            closeButton.extractRenderState(graphics, mouseX, mouseY, partialTick);
+            keybindsButton.extractRenderState(graphics, mouseX, mouseY, partialTick);
         }
 
         int fadeAlpha = Math.round(openingBonus * 255f);
@@ -315,8 +339,6 @@ public class LodViewerScreen extends Screen {
 
     private void drawDebug(GuiGraphicsExtractor graphics, float yawDegrees) {
         boolean debug = minecraft.debugEntries.isOverlayVisible();
-        List<FormattedCharSequence> controls = Config.getInstance().showControls || debug ? controls(debug) : List.of();
-
         if (debug) {
             int tasks = ChunkLodProcessor.getPendingTaskCount() + LodChunkPageManager.INSTANCE.getPendingTaskCount();
             drawOverlay(graphics, Component.translatable("screen.immersive_worldmap.tasks", tasks).getVisualOrderText(), 20);
@@ -336,45 +358,26 @@ public class LodViewerScreen extends Screen {
                 drawOverlay(graphics, line, cacheY);
                 cacheY += font.lineHeight + OVERLAY_PADDING * 2 + 2;
             }
-        }
 
-        int lineHeight = font.lineHeight + OVERLAY_PADDING * 2 + 2;
-        int controlsY = height - 20 - (controls.size() - 1) * lineHeight;
-        for (FormattedCharSequence line : controls) {
-            drawOverlay(graphics, line, controlsY);
-            controlsY += lineHeight;
+            List<FormattedCharSequence> hints = debugHints();
+            int hintY = height - 20 - (hints.size() - 1) * (font.lineHeight + OVERLAY_PADDING * 2 + 2);
+            for (FormattedCharSequence line : hints) {
+                drawOverlay(graphics, line, hintY);
+                hintY += font.lineHeight + OVERLAY_PADDING * 2 + 2;
+            }
         }
 
         MapCompass.render(graphics, font, yawDegrees, width, height);
     }
 
-    private List<FormattedCharSequence> controls(boolean debug) {
-        if (controlsLines != null && controlsDebug == debug) {
-            return controlsLines;
-        }
-
-        var controlsText = Component.translatable("screen.immersive_worldmap.controls.pan_drag")
-                .append("   ").append(Component.translatable("screen.immersive_worldmap.controls.orbit_drag"))
-                .append("   ").append(Component.translatable("screen.immersive_worldmap.controls.zoom"))
-                .append("   ").append(Component.translatable("screen.immersive_worldmap.controls.pan_keys"))
-                .append("   ").append(Component.translatable("screen.immersive_worldmap.controls.rotate"))
-                .append("   ").append(Component.translatable("screen.immersive_worldmap.controls.align_view"));
-
-        if (Config.getInstance().isCaveViewEnabled()) {
-            controlsText.append("   ").append(Component.translatable("screen.immersive_worldmap.controls.cave_view"));
-        }
-        controlsText.append("   ").append(Component.translatable("screen.immersive_worldmap.controls.close",
-                ImmersiveWorldmapClient.MAP_VIEWER_KEY.getTranslatedKeyMessage()));
-
-        if (debug) {
-            controlsText.append("\n").append(Component.translatable("screen.immersive_worldmap.clear_dimension"))
+    private List<FormattedCharSequence> debugHints() {
+        if (debugHintLines == null) {
+            var text = Component.translatable("screen.immersive_worldmap.clear_dimension")
                     .append("   ").append(Component.translatable("screen.immersive_worldmap.clear_generated"))
                     .append("   ").append(Component.translatable("screen.immersive_worldmap.reprocess_generated"));
+            debugHintLines = font.split(text, Math.max(1, width - 80));
         }
-
-        controlsLines = font.split(controlsText, Math.max(1, width - 80));
-        controlsDebug = debug;
-        return controlsLines;
+        return debugHintLines;
     }
 
     private void drawOverlay(GuiGraphicsExtractor graphics, FormattedCharSequence text, int y) {
@@ -452,6 +455,8 @@ public class LodViewerScreen extends Screen {
 
     @Override
     public void removed() {
+        heldKeys.clear();
+        camera.clearInputs();
         ImmersiveWorldmapClient.onMapClosed();
         super.removed();
     }
