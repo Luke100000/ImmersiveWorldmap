@@ -15,6 +15,9 @@ public final class Config extends JsonConfig {
     // Switch to cave view automatically when the map is opened below a roof.
     public boolean autoCaveView = true;
 
+    // Only render the terrain surface outside of cave view, hiding underground cross-sections.
+    public boolean surfaceOnly = false;
+
     // Camera fly-in and fade when opening the map.
     public boolean openingAnimation = true;
 

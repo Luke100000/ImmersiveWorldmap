@@ -1,6 +1,7 @@
 package net.conczin.immersive_worldmap.renderer;
 
 import com.mojang.blaze3d.vertex.*;
+import net.conczin.immersive_worldmap.config.Config;
 import net.conczin.immersive_worldmap.lod.ChunkLodProcessor;
 import net.conczin.immersive_worldmap.lod.LodChunkData;
 import net.conczin.immersive_worldmap.settings.SharedSettings;
@@ -61,14 +62,37 @@ public class LodChunkMeshBuilder {
         LodChunkData center = neighbors.center();
         if (center.empty()) return EMPTY;
 
-        // Scale both heights from world blocks to LOD blocks.
-        int baseline = Math.clamp(Math.floorDiv(SharedSettings.caveViewBaselineY, 1 << lod), 0, Math.max(0, center.getHeight() - 1));
-        int limit = Math.clamp(Math.floorDiv(SharedSettings.caveViewBaselineY + SharedSettings.caveViewWallHeight, 1 << lod),
-                0, Math.max(0, center.getHeight() - 1));
-        neighbors = neighbors.withSlice(SharedSettings.caveView ? new CaveSlice(neighbors, baseline, limit) : null);
+        if (SharedSettings.caveView) {
+            // Scale both heights from world blocks to LOD blocks.
+            int baseline = Math.clamp(Math.floorDiv(SharedSettings.caveViewBaselineY, 1 << lod), 0, Math.max(0, center.getHeight() - 1));
+            int limit = Math.clamp(Math.floorDiv(SharedSettings.caveViewBaselineY + SharedSettings.caveViewWallHeight, 1 << lod),
+                    0, Math.max(0, center.getHeight() - 1));
+            neighbors = neighbors.withSlice(new CaveSlice(neighbors, baseline, limit));
+        }
+
         CaveSlice slice = neighbors.slice();
 
-        int floor = slice == null ? Math.max(0, getMinSurrounding(neighbors) - FLOOR_BUFFER) : 0;
+        // Shared corner floors keep the pruned underside continuous across chunk borders.
+        int c00 = 0, c10 = 0, c01 = 0, c11 = 0;
+        if (slice == null) {
+            boolean surfaceOnly = Config.getInstance().surfaceOnly;
+            int s00 = getSurface(neighbors.getChunk(-1, -1), surfaceOnly);
+            int s10 = getSurface(neighbors.getChunk(0, -1), surfaceOnly);
+            int s20 = getSurface(neighbors.getChunk(1, -1), surfaceOnly);
+            int s01 = getSurface(neighbors.getChunk(-1, 0), surfaceOnly);
+            int s11 = getSurface(neighbors.getChunk(0, 0), surfaceOnly);
+            int s21 = getSurface(neighbors.getChunk(1, 0), surfaceOnly);
+            int s02 = getSurface(neighbors.getChunk(-1, 1), surfaceOnly);
+            int s12 = getSurface(neighbors.getChunk(0, 1), surfaceOnly);
+            int s22 = getSurface(neighbors.getChunk(1, 1), surfaceOnly);
+
+            c00 = min4(s00, s10, s01, s11);
+            c10 = min4(s10, s20, s11, s21);
+            c01 = min4(s01, s11, s02, s12);
+            c11 = min4(s11, s21, s12, s22);
+        }
+
+        int floorBuffer = Math.max(1, FLOOR_BUFFER >> lod);
 
         Tesselator tesselator = TesselatorPool.acquire();
         try {
@@ -85,7 +109,11 @@ public class LodChunkMeshBuilder {
             boolean hasFaces = false;
 
             for (int x = 0; x < 16; x++) {
+                float u = x / 15f;
+                float northFloor = c00 + (c10 - c00) * u;
+                float southFloor = c01 + (c11 - c01) * u;
                 for (int z = 0; z < 16; z++) {
+                    int floor = slice == null ? Math.max(0, (int) (northFloor + (southFloor - northFloor) * (z / 15f)) - floorBuffer) : 0;
                     int cut = slice == null ? height - 1 : Math.min(height - 1, slice.centerCut(x, z));
 
                     for (int y = floor; y <= cut; y++) {
@@ -286,18 +314,19 @@ public class LodChunkMeshBuilder {
         }
     }
 
-    // Lowest stored surface of a chunk and its four direct neighbors
-    private static int getMinSurrounding(ChunkNeighborhood neighbors) {
-        int min = getSurface(neighbors.center());
-        min = Math.min(min, getSurface(neighbors.getChunk(0, -1)));
-        min = Math.min(min, getSurface(neighbors.getChunk(0, 1)));
-        min = Math.min(min, getSurface(neighbors.getChunk(-1, 0)));
-        min = Math.min(min, getSurface(neighbors.getChunk(1, 0)));
-        return min;
+    private static int min4(int a, int b, int c, int d) {
+        return Math.min(Math.min(a, b), Math.min(c, d));
     }
 
-    private static int getSurface(LodChunkData chunk) {
-        return chunk == null || chunk.empty() ? 0 : chunk.minSurface();
+    private static int getSurface(LodChunkData chunk, boolean surfaceOnly) {
+        if (chunk == null || chunk.empty()) {
+            return surfaceOnly ? Integer.MAX_VALUE : 0;
+        }
+        int minSurface = chunk.minSurface();
+        if (minSurface < 0) {
+            return surfaceOnly ? -minSurface : 0;
+        }
+        return minSurface;
     }
 
     private static int positionNoise(int x, int y, int z) {
