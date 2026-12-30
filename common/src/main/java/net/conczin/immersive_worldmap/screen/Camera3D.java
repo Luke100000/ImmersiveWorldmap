@@ -1,7 +1,11 @@
 package net.conczin.immersive_worldmap.screen;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import net.conczin.immersive_worldmap.config.Config;
 import net.minecraft.util.Mth;
+
+import java.util.HashSet;
+import java.util.Set;
 
 public class Camera3D {
     private static final float SMOOTH_HALF_LIFE = 0.025f;
@@ -26,29 +30,25 @@ public class Camera3D {
     // Carry-on velocities measured per frame.
     private float velX, velZ, velYaw, velPitch;
 
-    private boolean isDraggingRotation = false;
-    private boolean isDraggingPan = false;
+    private MapKeybind drag;
     private int lastMouseX, lastMouseY;
-
 
     private static final float WASD_SPEED = 0.01f; // fraction of zoom
     private static final float KEY_ROTATION_SPEED = 150f; // degrees per second
+    private static final float KEY_PITCH_SPEED = 90f; // degrees per second
 
-    private static final int MOUSE_PAN = 0;
-    private static final int MOUSE_ROTATE = 1;
+    private static final MapKeybind[] KEY_ACTIONS = {
+            MapKeybind.PAN_FORWARD, MapKeybind.PAN_BACKWARD, MapKeybind.PAN_LEFT, MapKeybind.PAN_RIGHT,
+            MapKeybind.ROTATE_LEFT, MapKeybind.ROTATE_RIGHT, MapKeybind.PITCH_UP, MapKeybind.PITCH_DOWN
+    };
 
-    private static final int KEY_W = 87;
-    private static final int KEY_A = 65;
-    private static final int KEY_S = 83;
-    private static final int KEY_D = 68;
-    private static final int KEY_Q = 81;
-    private static final int KEY_E = 69;
-    private static final int KEY_RIGHT = 262;
-    private static final int KEY_LEFT = 263;
-    private static final int KEY_DOWN = 264;
-    private static final int KEY_UP = 265;
+    // The arrow keys always pan in addition to the configurable keys.
+    private static final InputConstants.Key ARROW_UP = InputConstants.Type.KEYSYM.getOrCreate(InputConstants.KEY_UP);
+    private static final InputConstants.Key ARROW_DOWN = InputConstants.Type.KEYSYM.getOrCreate(InputConstants.KEY_DOWN);
+    private static final InputConstants.Key ARROW_LEFT = InputConstants.Type.KEYSYM.getOrCreate(InputConstants.KEY_LEFT);
+    private static final InputConstants.Key ARROW_RIGHT = InputConstants.Type.KEYSYM.getOrCreate(InputConstants.KEY_RIGHT);
 
-    private boolean keyW, keyA, keyS, keyD, keyQ, keyE;
+    private final Set<InputConstants.Key> heldKeys = new HashSet<>();
     private long lastTickNanos = 0;
 
     public Camera3D() {
@@ -72,7 +72,11 @@ public class Camera3D {
 
         // WASD pan relative to camera yaw. Matches the view basis:
         // screen-forward = (sin yaw, cos yaw), screen-right = f x up = (-cos yaw, sin yaw).
-        if (keyW || keyA || keyS || keyD) {
+        boolean moveForward = isHeld(MapKeybind.PAN_FORWARD) || heldKeys.contains(ARROW_UP);
+        boolean moveBackward = isHeld(MapKeybind.PAN_BACKWARD) || heldKeys.contains(ARROW_DOWN);
+        boolean moveLeft = isHeld(MapKeybind.PAN_LEFT) || heldKeys.contains(ARROW_LEFT);
+        boolean moveRight = isHeld(MapKeybind.PAN_RIGHT) || heldKeys.contains(ARROW_RIGHT);
+        if (moveForward || moveLeft || moveBackward || moveRight) {
             float yr = (float) Math.toRadians(smoothYaw);
             float fwdX = (float) Math.sin(yr);
             float fwdZ = (float) Math.cos(yr);
@@ -80,19 +84,19 @@ public class Camera3D {
             float rigZ = (float) Math.sin(yr);
             float speed = WASD_SPEED * smoothZoom * REFERENCE_FPS * dt;
 
-            if (keyW) {
+            if (moveForward) {
                 targetX += fwdX * speed;
                 targetZ += fwdZ * speed;
             }
-            if (keyS) {
+            if (moveBackward) {
                 targetX -= fwdX * speed;
                 targetZ -= fwdZ * speed;
             }
-            if (keyA) {
+            if (moveLeft) {
                 targetX -= rigX * speed;
                 targetZ -= rigZ * speed;
             }
-            if (keyD) {
+            if (moveRight) {
                 targetX += rigX * speed;
                 targetZ += rigZ * speed;
             }
@@ -100,8 +104,9 @@ public class Camera3D {
 
         targetX += velX * inertiaStep;
         targetZ += velZ * inertiaStep;
-        targetYaw += ((keyQ ? 1 : 0) - (keyE ? 1 : 0)) * KEY_ROTATION_SPEED * dt;
+        targetYaw += ((isHeld(MapKeybind.ROTATE_LEFT) ? 1 : 0) - (isHeld(MapKeybind.ROTATE_RIGHT) ? 1 : 0)) * KEY_ROTATION_SPEED * dt;
         targetYaw += velYaw * inertiaStep;
+        targetPitch += ((isHeld(MapKeybind.PITCH_UP) ? 1 : 0) - (isHeld(MapKeybind.PITCH_DOWN) ? 1 : 0)) * KEY_PITCH_SPEED * dt;
         targetPitch += velPitch * inertiaStep;
 
         targetPitch = Math.clamp(targetPitch, PITCH_MIN, PITCH_MAX);
@@ -126,21 +131,22 @@ public class Camera3D {
     }
 
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (button != MOUSE_ROTATE && button != MOUSE_PAN) return false;
-        isDraggingRotation = button == MOUSE_ROTATE;
-        isDraggingPan = button == MOUSE_PAN;
+        InputConstants.Key key = InputConstants.Type.MOUSE.getOrCreate(button);
+        if (MapKeybind.ORBIT_DRAG.matches(key)) {
+            drag = MapKeybind.ORBIT_DRAG;
+        } else if (MapKeybind.PAN_DRAG.matches(key)) {
+            drag = MapKeybind.PAN_DRAG;
+        } else {
+            return false;
+        }
         lastMouseX = (int) mouseX;
         lastMouseY = (int) mouseY;
         return true;
     }
 
     public boolean mouseReleased(int button) {
-        if (button == MOUSE_ROTATE && isDraggingRotation) {
-            isDraggingRotation = false;
-            return true;
-        }
-        if (button == MOUSE_PAN && isDraggingPan) {
-            isDraggingPan = false;
+        if (drag != null && drag.matches(InputConstants.Type.MOUSE.getOrCreate(button))) {
+            drag = null;
             return true;
         }
         return false;
@@ -152,20 +158,20 @@ public class Camera3D {
         lastMouseX = mx;
         lastMouseY = my;
 
-        if (isDraggingRotation && button == MOUSE_ROTATE) {
+        if (drag == null || !drag.matches(InputConstants.Type.MOUSE.getOrCreate(button))) {
+            return false;
+        }
+        if (drag == MapKeybind.ORBIT_DRAG) {
             float dYaw = dx * Config.getInstance().rotationSensitivity;
             float dPitch = dy * Config.getInstance().rotationSensitivity;
             targetYaw -= dYaw;
             targetPitch = Math.clamp(targetPitch - dPitch, PITCH_MIN, PITCH_MAX);
             velYaw = -dYaw;
             velPitch = -dPitch;
-            return true;
-        }
-        if (isDraggingPan && button == MOUSE_PAN) {
+        } else {
             applyPan(dx, dy, screenW, screenH);
-            return true;
         }
-        return false;
+        return true;
     }
 
     public boolean mouseScrolled(double scrollY) {
@@ -175,34 +181,33 @@ public class Camera3D {
         return true;
     }
 
-    public boolean keyPressed(int keyCode) {
-        switch (keyCode) {
-            case KEY_W, KEY_UP -> keyW = true;
-            case KEY_S, KEY_DOWN -> keyS = true;
-            case KEY_A, KEY_LEFT -> keyA = true;
-            case KEY_D, KEY_RIGHT -> keyD = true;
-            case KEY_Q -> keyQ = true;
-            case KEY_E -> keyE = true;
-            default -> {
-                return false;
-            }
-        }
+    public boolean keyPressed(InputConstants.Key key) {
+        if (!isCameraKey(key)) return false;
+        heldKeys.add(key);
         return true;
     }
 
-    public boolean keyReleased(int keyCode) {
-        switch (keyCode) {
-            case KEY_W, KEY_UP -> keyW = false;
-            case KEY_S, KEY_DOWN -> keyS = false;
-            case KEY_A, KEY_LEFT -> keyA = false;
-            case KEY_D, KEY_RIGHT -> keyD = false;
-            case KEY_Q -> keyQ = false;
-            case KEY_E -> keyE = false;
-            default -> {
-                return false;
-            }
+    public boolean keyReleased(InputConstants.Key key) {
+        return heldKeys.remove(key);
+    }
+
+    public void clearInputs() {
+        heldKeys.clear();
+        drag = null;
+    }
+
+    private static boolean isCameraKey(InputConstants.Key key) {
+        if (key.equals(ARROW_UP) || key.equals(ARROW_DOWN) || key.equals(ARROW_LEFT) || key.equals(ARROW_RIGHT)) {
+            return true;
         }
-        return true;
+        for (MapKeybind action : KEY_ACTIONS) {
+            if (action.matches(key)) return true;
+        }
+        return false;
+    }
+
+    private boolean isHeld(MapKeybind action) {
+        return !action.isUnbound() && heldKeys.contains(action.getKey());
     }
 
     public float getSmoothTargetX() {

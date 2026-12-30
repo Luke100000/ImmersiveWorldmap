@@ -1,3 +1,8 @@
+# 0.3.0
+
+* Added keybinds
+* Cleaned up the UI
+
 # 0.2.0
 
 * Added config

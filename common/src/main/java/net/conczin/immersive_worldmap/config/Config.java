@@ -2,6 +2,9 @@ package net.conczin.immersive_worldmap.config;
 
 import net.conczin.immersive_worldmap.ImmersiveWorldmap;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 public final class Config extends JsonConfig {
     private static final Config INSTANCE = loadOrCreate(new Config(ImmersiveWorldmap.MOD_ID), Config.class);
 
@@ -14,9 +17,6 @@ public final class Config extends JsonConfig {
 
     // Camera fly-in and fade when opening the map.
     public boolean openingAnimation = true;
-
-    // Show the controls overlay at the bottom of the map.
-    public boolean showControls = true;
 
     // Degrees per pixel of mouse movement while orbiting.
     public float rotationSensitivity = 0.4f;
@@ -32,6 +32,9 @@ public final class Config extends JsonConfig {
 
     // Background threads used to process chunks. 0 selects them automatically.
     public int workerThreads = 0;
+
+    // Rebound map controls by action, e.g. "toggle_cave_view": "key.keyboard.x". Missing actions use their default.
+    public Map<String, String> keybinds = new LinkedHashMap<>();
 
     public Config(String name) {
         super(name);
